@@ -1,0 +1,33 @@
+name: APK 20 mobil
+on: workflow_dispatch
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Ubah batas jadi 20 mobil
+        run: |
+          Q=src/gt4r/app/screen_quick_race.cpp
+          R=src/gt4r/app/screen_race.cpp
+          N=src/gt4r/sim/rules_near.h
+          sed -i 's/return fields_\[course\] = n;/return fields_[course] = n >= 6 ? 20 : n;/' $Q
+          sed -i 's/fill_like_arcade(std::min(5, field_size(custom_.course) - 1));/fill_like_arcade(field_size(custom_.course) - 1);/' $Q
+          sed -i 's/kCars = 6;/kCars = 32;/' $N
+          sed -i 's/atoi(v.c_str()), 1, 16);/atoi(v.c_str()), 1, 32);/; s/min<u32>(n, 16)/min<u32>(n, 32)/; s/chosen->cars, 1, 16)/chosen->cars, 1, 32)/; s/car_count), 1, 16)/car_count), 1, 32)/' $R
+          # gagal kalau kode sumber sudah berubah dan ada yang tidak terganti
+          grep -q 'n >= 6 ? 20 : n' $Q
+          grep -q 'fill_like_arcade(field_size(custom_.course) - 1)' $Q
+          grep -q 'kCars = 32;' $N
+          test "$(grep -cE '(1, 32\)|n, 32\))' $R)" -eq 4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - run: android/fetch-sdl.sh
+      - run: cd android && ./gradlew assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gt4r-20-mobil
+          path: android/app/build/outputs/apk/debug/*.apk
