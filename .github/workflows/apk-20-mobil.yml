@@ -1,0 +1,238 @@
+name: APK utama (mod 20 mobil)
+on: workflow_dispatch
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Ubah batas jadi 20 mobil
+        run: |
+          Q=src/gt4r/app/screen_quick_race.cpp
+          R=src/gt4r/app/screen_race.cpp
+          N=src/gt4r/sim/rules_near.h
+          sed -i 's/return fields_\[course\] = n;/return fields_[course] = n >= 6 ? 20 : n;/' $Q
+          sed -i 's/fill_like_arcade(std::min(5, field_size(custom_.course) - 1));/fill_like_arcade(field_size(custom_.course) - 1);/' $Q
+          sed -i 's/kCars = 6;/kCars = 32;/' $N
+          sed -i 's/atoi(v.c_str()), 1, 16);/atoi(v.c_str()), 1, 32);/; s/min<u32>(n, 16)/min<u32>(n, 32)/; s/chosen->cars, 1, 16)/chosen->cars, 1, 32)/; s/car_count), 1, 16)/car_count), 1, 32)/' $R
+          # gagal kalau kode sumber sudah berubah dan ada yang tidak terganti
+          grep -q 'n >= 6 ? 20 : n' $Q
+          grep -q 'fill_like_arcade(field_size(custom_.course) - 1)' $Q
+          grep -q 'kCars = 32;' $N
+          test "$(grep -cE '(1, 32\)|n, 32\))' $R)" -eq 4
+      - name: Menu game hanya menampilkan 6 baris (perbaikan teks merah)
+        run: |
+          python3 - <<'EOF'
+          f = 'src/gt4r/menu/race_natives.cpp'
+          s = open(f).read()
+          def sub(a, b):
+              global s
+              assert s.count(a) == 1, a
+              s = s.replace(a, b)
+          sub('o->property(n, [work, n] { return number(work().get(n)); }',
+              'o->property(n, [work, n] { const s32 v = work().get(n); return number(n == "numberOfEntries" ? std::min<s32>(v, 6) : n == "playerGridNumber" ? std::min<s32>(v, 5) : v); }')
+          sub('return i >= 0 && size_t(i) < w.rows.size() ? &w.rows[size_t(i)] : nullptr;',
+              'if (const s32 p = w.get("playerGridNumber"); i == 5 && p > 5 && size_t(p) < w.rows.size()) return &w.rows[size_t(p)];\n            return i >= 0 && i < 6 && size_t(i) < w.rows.size() ? &w.rows[size_t(i)] : nullptr;')
+          open(f, 'w').write(s)
+          EOF
+      - name: Nama paket sendiri (tidak menimpa APK lama)
+        run: |
+          G=android/app/build.gradle
+          sed -i "/^        release {/a\\            applicationIdSuffix '.mod'" $G
+          grep -q "applicationIdSuffix '.mod'" $G
+          mkdir -p android/app/src/release/res/values
+          echo '<resources><string name="app_name">GT4 Mod 20</string></resources>' > android/app/src/release/res/values/strings.xml
+      - name: Perbaiki popup exit, grid 7-20, dan posisi 10-20
+        run: |
+          python3 - <<'EOF'
+          def sub(f, a, b):
+              s = open(f).read()
+              assert s.count(a) == 1, (f, a)
+              open(f, 'w').write(s.replace(a, b))
+          R = 'src/gt4r/app/screen_race.cpp'
+          # 1) keluar balapan seperti asli, tanpa popup SUSPEND / EXIT / CANCEL
+          sub(R, 'bool suspend_offered() const { return !online_ && race_ && race_->suspend_capture_eligible(); }',
+                 'bool suspend_offered() const { return false; }')
+          # 2) grid 7 dst tetap zig-zag kiri-kanan, lanjutan dari baris belakang lintasan
+          S = 'src/gt4r/sim/session.cpp'
+          sub(S, '        } else if (size_t(want) >= places.size()) {\n',
+                 '        } else if (size_t(want) >= places.size() && places.size() >= 3) {\n'
+                 '            const size_t n = places.size(), k = n - 2 + (size_t(want) - n) % 2;\n'
+                 '            const float fx = std::sin(places[0].heading), fz = std::cos(places[0].heading);\n'
+                 '            const float row = (places[0].pos.x - places[2].pos.x) * fx + (places[0].pos.z - places[2].pos.z) * fz;\n'
+                 '            const float back = row * float((size_t(want) - k) / 2);\n'
+                 '            at = places[k];\n'
+                 '            at.pos.x -= fx * back, at.pos.z -= fz * back;\n'
+                 '            GroundHit h;\n'
+                 '            if (ground_->at_place(at.pos, h)) at.pos.y = h.point.y;\n'
+                 '        } else if (size_t(want) >= places.size()) {\n')
+          # 3) angka posisi bisa dua digit (sebelumnya dibatasi 9)
+          H = 'src/gt4r/app/race_hud.cpp'
+          sub(H, 'const int digit = std::clamp(s.place, 0, 9);', 'const int digit = std::clamp(s.place, 0, 99);')
+          sub(H, 'std::string(1, char(\'0\' + digit)));', 'std::to_string(digit), digit > 9 ? 0.75f : 1.0f);')
+          EOF
+      - name: AI memakai mobil mod dulu, maksimal 2 per mobil
+        run: |
+          python3 - <<'EOF'
+          def sub(f, a, b):
+              s = open(f).read()
+              assert s.count(a) == 1, (f, a)
+              open(f, 'w').write(s.replace(a, b))
+
+          H = 'src/gt4r/menu/game_opponents.h'
+          C = 'src/gt4r/menu/game_opponents.cpp'
+          R = 'src/gt4r/app/screen_race.cpp'
+          Q = 'src/gt4r/app/screen_quick_race.cpp'
+
+          sub(H, '#include <functional>\n', '#include <functional>\n#include <optional>\n')
+          sub(H, 'namespace gt4r::menu {\n', 'namespace gt4r::db { class SpecDb; }\nnamespace gt4r::sim { class Program; }\n\nnamespace gt4r::menu {\n')
+          sub(H, '} // namespace opponents\n', """// Up to `count` opponents, no car more than twice on the track (the player's counted): the mod cars first, then
+          // the drawn cars, then other disc cars. Each group is used once over before any of it a second time.
+          std::vector<std::string> fill_field(const std::string& player, const std::vector<std::string>& mods,
+                                              const std::vector<std::string>& drawn, const std::vector<std::string>& disc, size_t count);
+          // fill_field over the database: the player's category only, mods and disc cars nearest the player's car first.
+          std::vector<std::string> mod_field(db::SpecDb& db, const sim::Program& program, const std::string& player,
+                                             const std::vector<std::string>& drawn, size_t count);
+
+          } // namespace opponents
+          """)
+
+          sub(C, '#include "gt4r/menu/game_internal.h"\n', """#include "gt4r/menu/game_internal.h"
+          #include "gt4r/formats/db/mod_cars.h"
+          #include "gt4r/sim/program.h"
+          #include "gt4r/sim/showroom.h"
+          """)
+          sub(C, '#include <algorithm>\n', '#include <algorithm>\n#include <cmath>\n#include <map>\n')
+          sub(C, '} // namespace gt4r::menu::opponents', """std::vector<std::string> fill_field(const std::string& player, const std::vector<std::string>& mods,
+                                              const std::vector<std::string>& drawn, const std::vector<std::string>& disc, size_t count) {
+              std::vector<std::string> out;
+              std::map<std::string, int> used{{player, 1}};
+              for (const auto* group : {&mods, &drawn, &disc})
+                  for (int round = 1; round <= 2; ++round)
+                      for (const std::string& car : *group) {
+                          if (out.size() >= count) return out;
+                          if (used[car] < round) ++used[car], out.push_back(car);
+                      }
+              return out;
+          }
+
+          std::vector<std::string> mod_field(db::SpecDb& db, const sim::Program& program, const std::string& player,
+                                             const std::vector<std::string>& drawn, size_t count) {
+              const db::Labels* labels = db.labels("GENERIC_CAR");
+              const db::Table* table = db.table("GENERIC_CAR");
+              if (!labels || !table) return fill_field(player, {}, drawn, {}, count);
+              auto row = [&](const std::string& car) {
+                  const std::optional<u32> id = labels->id(car);
+                  return id ? table->row(*id) : ByteSpan{};
+              };
+              const ByteSpan mine = row(player);
+              const int category = match_category(mine.size() > 0x11 ? mine[0x11] : 0);
+              const bool mod_player = db.mod_cars().def(player) != nullptr;
+              std::optional<sim::Showroom> showroom;
+              if (program.known()) showroom.emplace(db, program);
+              auto score = [&](const std::string& car) {
+                  const auto f = showroom ? showroom->stock(car) : std::nullopt;
+                  return f ? f->evaluation.host() : 0.0f;
+              };
+              const float target = score(player);
+              auto nearest = [&](const std::vector<std::string>& cars) {
+                  std::vector<std::pair<float, std::string>> scored;
+                  for (const std::string& car : cars) {
+                      const ByteSpan r = row(car);
+                      if (r.size() > 0x11 && category_allowed(category, match_category(r[0x11]))) scored.emplace_back(std::fabs(score(car) - target), car);
+                  }
+                  std::sort(scored.begin(), scored.end());
+                  std::vector<std::string> out;
+                  for (auto& s : scored) out.push_back(std::move(s.second));
+                  return out;
+              };
+              const std::vector<std::string> mods = nearest(db.mod_cars().labels());
+              // With a mod car, disc cars older than 2000 (GENERIC_CAR +0x0C) stay home.
+              auto old = [&](const std::string& car) {
+                  const ByteSpan r = row(car);
+                  const int year = r.size() > 0x0D ? r[0x0C] | (r[0x0D] << 8) : 0;
+                  return mod_player && year > 0 && year < 2000;
+              };
+              std::vector<std::string> recent = drawn;
+              std::erase_if(recent, old);
+              std::vector<std::string> out = fill_field(player, mods, recent, {}, count);
+              if (out.size() >= count) return out;
+              // Not enough: other disc cars (worked out only now, it builds every car once).
+              std::vector<std::string> disc;
+              for (const db::CarEntry& c : db.cars()) {
+                  if (c.model.empty() || db.mod_cars().def(c.label)) continue;
+                  if (!old(c.label)) disc.push_back(c.label);
+              }
+              return fill_field(player, mods, recent, nearest(disc), count);
+          }
+
+          } // namespace gt4r::menu::opponents""")
+
+          # Every race but championship, license, mission, online and a hand-made Quick race field.
+          sub(R, '                draw_grid(app, setup_, grid_q);\n', """                draw_grid(app, setup_, grid_q);
+                          if (const size_t n = setup_.opponents.size(); n > 0 && app.db() && app.disc() && !chosen->online && sequence_ != "championship" &&
+                              sequence_ != "mission" && !is_license(sequence_) && !(chosen->quick_race && !chosen->grid_slots.empty())) try {
+                              db::SpecDb& sdb = *app.db();
+                              const sim::Program program = sim::Program::load(*app.disc());
+                              const size_t count = n >= 5 ? 19 : n;
+                              const std::vector<std::string> drawn = setup_.opponents;
+                              auto kept = setup_.opponent_equipment;
+                              kept.resize(n);
+                              // A one-make race stays one.
+                              const bool one_make = std::all_of(drawn.begin(), drawn.end(), [&](const std::string& c) { return c == setup_.car; });
+                              std::vector<std::string> field = one_make ? std::vector<std::string>{}
+                                                                        : menu::opponents::mod_field(sdb, program, setup_.car, drawn, count);
+                              for (size_t i = 0; one_make && i < count; ++i) field.push_back(drawn[i % n]);
+                              if (!field.empty()) {
+                                  std::map<std::string, int> copies{{setup_.car, 1}};
+                                  setup_.opponents = field, setup_.opponent_equipment.clear();
+                                  for (const std::string& car : field) {
+                                      const int copy = copies[car]++;
+                                      const auto at = std::find(drawn.begin(), drawn.end(), car);
+                                      std::optional<sim::Equipment> eq;
+                                      if (at != drawn.end()) eq = kept[size_t(at - drawn.begin())];
+                                      else if (sim::Equipment e; sim::stock_car(sdb, program, car, e)) e.set_b(0x18, u8(copy % 2)), eq = e;
+                                      setup_.opponent_equipment.push_back(eq);
+                                  }
+                                  setup_.cars = int(field.size()) + 1;
+                              }
+                          } catch (const std::exception& e) {
+                              LOG_WARN("Drive: the mod field: %s", e.what());
+                          }
+          """)
+
+          sub(Q, """            std::vector<PickedCar> out = drawn;
+                      for (size_t k = out.size(); k < size_t(count) && k < custom_.opponents.size(); ++k) out.push_back(custom_.opponents[k]);
+                      while (int(out.size()) < count) out.push_back(drawn[out.size() % drawn.size()]);
+          """, """            std::vector<std::string> names;
+                      for (const PickedCar& c : drawn) names.push_back(c.label);
+                      std::vector<PickedCar> out;
+                      std::map<std::string, int> copies;
+                      for (const std::string& car : menu::opponents::mod_field(*app_.db(), sim::Program::load(*app_.disc()), custom_.car.label, names, size_t(count))) {
+                          const auto at = std::find(names.begin(), names.end(), car);
+                          const int copy = copies[car]++;
+                          out.push_back({car, at != names.end() && copy == 0 ? drawn[size_t(at - names.begin())].paint : copy});
+                      }
+          """)
+          for f in (R, Q):
+              sub(f, '#include "gt4r/app/app.h"\n', '#include "gt4r/app/app.h"\n#include "gt4r/menu/game_opponents.h"\n#include "gt4r/sim/program.h"\n#include "gt4r/sim/showroom.h"\n')
+          EOF
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - run: android/fetch-sdl.sh
+      - name: Build APK utama (tanda tangan tetap)
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          GT4R_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          test -n "$KEYSTORE_BASE64" -a -n "$GT4R_KEYSTORE_PASSWORD" || { echo "::error::Secret ANDROID_KEYSTORE_BASE64 / ANDROID_KEYSTORE_PASSWORD belum diisi"; exit 1; }
+          echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/gt4r.jks"
+          cd android && GT4R_KEYSTORE="$RUNNER_TEMP/gt4r.jks" ./gradlew assembleRelease
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gt4r-utama-20-mobil
+          path: android/app/build/outputs/apk/release/app-release.apk
+          
