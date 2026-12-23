@@ -1,0 +1,100 @@
+name: APK Penalty Online
+on: workflow_dispatch
+jobs:
+  apk:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: sxdot/GT4-SpecII-Revisited
+          ref: 91b5524172d56d8982dd0528162b769237ce046d
+          submodules: recursive
+      - uses: actions/setup-java@v4
+        with:
+          distribution: zulu
+          java-version: 21
+      - name: Pasang opsi Penalty
+        run: |
+          base64 -d <<'PATCH' | gunzip > /tmp/penalty.patch
+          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
+          PATCH
+          git apply /tmp/penalty.patch
+          grep -q kPenalty src/gt4r/app/screen_online_lobby.cpp
+      - name: Pasang NDK
+        run: yes | "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --install "ndk;27.0.12077973" "cmake;3.22.1" > /dev/null
+      - name: Ambil SDL
+        run: android/fetch-sdl.sh
+      - name: Buat APK
+        working-directory: android
+        run: ./gradlew --no-daemon assembleDebug -Pabis=arm64-v8a
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gt4r-specii-penalty
+          path: android/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
