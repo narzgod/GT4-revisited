@@ -1,0 +1,82 @@
+name: APK GT4 penalty online
+on:
+  workflow_dispatch:
+  push:
+    paths: ['.github/workflows/penalty-apk.yml']
+jobs:
+  apk:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: sxdot/GT4-SpecII-Revisited
+          ref: v1.1.1
+          submodules: recursive
+      - uses: actions/setup-java@v4
+        with:
+          distribution: zulu
+          java-version: 21
+      - name: Pasang fitur penalty online
+        run: |
+          python3 - <<'EOF'
+          def sub(f, a, b):
+              s = open(f).read()
+              assert s.count(a) == 1, (f, a)
+              open(f, 'w').write(s.replace(a, b))
+          H = 'src/gt4r/race/start_rule.h'
+          C = 'src/gt4r/race/start_rule.cpp'
+          R = 'src/gt4r/app/screen_race.cpp'
+          L = 'src/gt4r/app/screen_online_lobby.cpp'
+          # hanya byte penalty, tanpa menyentuh keausan ban
+          sub(H, 'void put_tire_damage(std::vector<u8>& row, int level);',
+                 'void put_tire_damage(std::vector<u8>& row, int level);\nvoid put_penalty(std::vector<u8>& row, int penalty);')
+          sub(C, 'void arcade_rules(std::vector<u8>& r, int penalty, int damage) {\n    if (r.size() < 0x8C) return;\n',
+                 'void put_penalty(std::vector<u8>& r, int penalty) {\n    if (r.size() < 0x8C) return;\n')
+          sub(C, '    r[0x8B] = penalty == 1 || penalty == 2 ? 40 : 0xFF;\n    put_tire_damage(r, damage);\n}\n',
+                 '    r[0x8B] = penalty == 1 || penalty == 2 ? 40 : 0xFF;\n}\n\n'
+                 'void arcade_rules(std::vector<u8>& r, int penalty, int damage) {\n    if (r.size() < 0x8C) return;\n'
+                 '    put_penalty(r, penalty);\n    put_tire_damage(r, damage);\n}\n')
+          # terapkan pilihan host pada balapan online
+          a = '            if (setup_.penalty_given && !setup_.event_row.empty()) race::arcade_rules(setup_.event_row, setup_.penalty_option, setup_.tire_damage);\n'
+          sub(R, a, a + '            if (setup_.online) setup_.penalty_option = std::clamp(setup_.online->rules.penalty, 0, 2), race::put_penalty(setup_.event_row, setup_.penalty_option);\n')
+          # menu lobby
+          sub(L, 'kAsm, kTcs };', 'kAsm, kTcs, kPenalty };')
+          sub(L, '{kWear, kBoost, kPlayerLimit, kCarRules, kAllowedTires}', '{kWear, kPenalty, kBoost, kPlayerLimit, kCarRules, kAllowedTires}')
+          sub(L, '        case kWear: r = ',
+                 '        case kPenalty: {\n'
+                 '            static const char* const kNames[] = {"None", "Speed limit", "Pit lane"};\n'
+                 '            r = gt3r::lobby_row_of(kPenalty, "Penalty", kNames[std::clamp(rules.penalty, 0, 2)], host, host);\n'
+                 '            break;\n        }\n        case kWear: r = ')
+          sub(L, '        case kWear:\n            if (!host || (!h && !cross)) return;\n',
+                 '        case kPenalty:\n            if (!host || (!h && !cross)) return;\n'
+                 '            rules_.penalty = (rules_.penalty + (h < 0 ? 2 : 1)) % 3;\n'
+                 '            settings_changed();\n            remember();\n            break;\n'
+                 '        case kWear:\n            if (!host || (!h && !cross)) return;\n')
+          sub(L, '        rules_.tire_wear = number("tire_wear", 0) != 0;\n',
+                 '        rules_.tire_wear = number("tire_wear", 0) != 0;\n        rules_.penalty = std::clamp(number("penalty", 0), 0, 2);\n')
+          sub(L, '        cfg.set("online", "boost", std::to_string(rules_.boost));\n',
+                 '        cfg.set("online", "boost", std::to_string(rules_.boost));\n        cfg.set("online", "penalty", std::to_string(rules_.penalty));\n')
+          EOF
+      - name: Kunci debug tetap (agar update bisa menimpa)
+        id: kunci
+        uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: gt4-penalty-debug-keystore-v1
+      - name: Buat kunci bila belum ada
+        if: steps.kunci.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p ~/.android
+          keytool -genkeypair -keystore ~/.android/debug.keystore -storepass android -keypass android \
+            -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+      - name: Siapkan alat Android
+        run: |
+          yes | "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --install "ndk;27.0.12077973" "cmake;3.22.1" > /dev/null
+          android/fetch-sdl.sh
+      - name: Buat APK
+        working-directory: android
+        run: ./gradlew --no-daemon assembleDebug -Pabis=arm64-v8a
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gt4-penalty-apk
+          path: android/app/build/outputs/apk/debug/*.apk
